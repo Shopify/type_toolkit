@@ -12,7 +12,8 @@ module TypeToolkit
     def make_abstract!(mod)
       case mod
       when Class
-        if mod.singleton_class.method_defined?(:__type_toolkit_private_original_new_impl, false)
+        if mod.singleton_class.method_defined?(:__type_toolkit_private_original_new_impl, false) ||
+            mod.singleton_class.private_method_defined?(:__type_toolkit_private_original_new_impl, false)
           raise AlreadyDeclaredAbstractError, "#{mod.inspect} is already declared abstract"
         end
 
@@ -25,9 +26,12 @@ module TypeToolkit
         end
 
         # We need to save the original implementation of `new`, so we can restore it on the subclasses later.
+        # The alias keeps the visibility of the original `new`, so subclasses get that visibility back too.
         mod.singleton_class.alias_method(:__type_toolkit_private_original_new_impl, :new)
 
-        mod.extend(TypeToolkit::AbstractClass)
+        # Extend the variant of `AbstractClass` whose `new` has the same visibility as the original `new`,
+        # so that making a class abstract doesn't make a private or protected `new` public.
+        mod.extend(AbstractClass.module_for_new_visibility_of(mod))
         mod.extend(TypeToolkit::DSL)
         mod.extend(TypeToolkit::MethodDefRecorder)
         mod.extend(TypeToolkit::HasAbstractMethods)
@@ -74,7 +78,9 @@ module TypeToolkit
     def new(...) # :nodoc:
       #: self as Class[top]
 
-      if respond_to?(:__type_toolkit_private_original_new_impl) # This is true for the abstract classes themselves, and false for their subclasses.
+      # This is true for the abstract classes themselves, and false for their subclasses.
+      # `include_all` is needed because the stashed `new` keeps its original visibility, which might not be public.
+      if respond_to?(:__type_toolkit_private_original_new_impl, true)
         raise CannotInstantiateAbstractClassError, "#{inspect} is declared as abstract; it cannot be instantiated"
       end
 
@@ -85,11 +91,13 @@ module TypeToolkit
     # Restores the original `.new` implementation for the direct subclasses of an abstract class.
     #: (Class[AbstractClass]) -> void
     def inherited(subclass) # :nodoc:
-      if subclass.singleton_class.method_defined?(:__type_toolkit_private_original_new_impl)
+      # The stashed `new` keeps its original visibility, so it might be private.
+      if subclass.singleton_class.method_defined?(:__type_toolkit_private_original_new_impl) ||
+          subclass.singleton_class.private_method_defined?(:__type_toolkit_private_original_new_impl)
         # We only need to restore the original `.new` implementation for the direct subclasses of the abstract class.
         # That's then inherited by the indirect subclasses.
 
-        if AbstractClass == subclass.singleton_class.instance_method(:new).owner
+        if RAISING_NEW_OWNERS.include?(subclass.singleton_class.instance_method(:new).owner)
           # The raising `new` implementation is still in place, so we need to restore the original implementation we stashed away.
           subclass.singleton_class.alias_method(:new, :__type_toolkit_private_original_new_impl)
         else
@@ -103,6 +111,38 @@ module TypeToolkit
       end
 
       super
+    end
+
+    # Variants of `AbstractClass` for classes whose `new` was private or protected before they were declared abstract.
+    # They only change the visibility of the raising `new`, so they still behave like `AbstractClass` otherwise.
+    module WithPrivateNew # :nodoc:
+      include AbstractClass
+
+      private :new
+    end
+
+    module WithProtectedNew # :nodoc:
+      include AbstractClass
+
+      protected :new
+    end
+
+    # The modules that can own the raising `new` implementation.
+    RAISING_NEW_OWNERS = [AbstractClass, WithPrivateNew, WithProtectedNew].freeze #: Array[Module[top]]
+    private_constant :RAISING_NEW_OWNERS
+
+    class << self
+      # Returns the `AbstractClass` variant that keeps the visibility `new` currently has on `klass`.
+      #: (Class[top]) -> Module[top]
+      def module_for_new_visibility_of(klass) # :nodoc:
+        if klass.singleton_class.private_method_defined?(:new)
+          WithPrivateNew
+        elsif klass.singleton_class.protected_method_defined?(:new)
+          WithProtectedNew
+        else
+          AbstractClass
+        end
+      end
     end
   end
 
