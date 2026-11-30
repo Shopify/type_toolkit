@@ -573,6 +573,107 @@ module TypeToolkit
       end
     end
 
+    # https://github.com/Shopify/type_toolkit/issues/8
+    class ParentWithPrivateNew
+      private_class_method :new
+    end
+
+    class AbstractWithInheritedPrivateNew < ParentWithPrivateNew
+      abstract!
+    end
+
+    class InheritsPrivateNew < AbstractWithInheritedPrivateNew; end
+
+    class IndirectlyInheritsPrivateNew < InheritsPrivateNew; end
+
+    class AbstractWithOwnPrivateNew
+      private_class_method :new
+
+      abstract!
+    end
+
+    class InheritsOwnPrivateNew < AbstractWithOwnPrivateNew; end
+
+    class AbstractWithProtectedNew
+      singleton_class.send(:protected, :new)
+
+      abstract!
+    end
+
+    class InheritsProtectedNew < AbstractWithProtectedNew; end
+
+    describe "Visibility of `.new`" do
+      it "stays public for an abstract class with a public `.new`" do
+        assert AbstractClass.singleton_class.public_method_defined?(:new)
+        assert NonImpl.singleton_class.public_method_defined?(:new)
+      end
+
+      describe "AbstractWithInheritedPrivateNew, an abstract class that inherits a private `.new`" do
+        it "keeps `.new` private" do
+          refute AbstractWithInheritedPrivateNew.singleton_class.public_method_defined?(:new)
+          assert AbstractWithInheritedPrivateNew.singleton_class.private_method_defined?(:new)
+          assert_raises(NoMethodError) { AbstractWithInheritedPrivateNew.new }
+        end
+
+        it "still cannot be instantiated through its private `.new`" do
+          assert_raises(CannotInstantiateAbstractClassError) { AbstractWithInheritedPrivateNew.send(:new) }
+        end
+
+        it "keeps `.new` private on its subclasses" do
+          [InheritsPrivateNew, IndirectlyInheritsPrivateNew].each do |subclass|
+            refute subclass.singleton_class.public_method_defined?(:new), "#{subclass}.new should not be public"
+            assert subclass.singleton_class.private_method_defined?(:new), "#{subclass}.new should be private"
+            assert_raises(NoMethodError) { subclass.new }
+          end
+        end
+
+        it "lets its subclasses be instantiated through their private `.new`" do
+          assert_instance_of InheritsPrivateNew, InheritsPrivateNew.send(:new)
+          assert_instance_of IndirectlyInheritsPrivateNew, IndirectlyInheritsPrivateNew.send(:new)
+        end
+
+        it "does not leave the stashed `.new` on its subclasses" do
+          refute InheritsPrivateNew.respond_to?(:__type_toolkit_private_original_new_impl, true)
+        end
+      end
+
+      describe "AbstractWithOwnPrivateNew, an abstract class that made `.new` private before `abstract!`" do
+        it "keeps `.new` private" do
+          refute AbstractWithOwnPrivateNew.singleton_class.public_method_defined?(:new)
+          assert_raises(CannotInstantiateAbstractClassError) { AbstractWithOwnPrivateNew.send(:new) }
+        end
+
+        it "keeps `.new` private on its subclasses" do
+          refute InheritsOwnPrivateNew.singleton_class.public_method_defined?(:new)
+          assert_instance_of InheritsOwnPrivateNew, InheritsOwnPrivateNew.send(:new)
+        end
+      end
+
+      describe "AbstractWithProtectedNew, an abstract class with a protected `.new`" do
+        it "keeps `.new` protected" do
+          assert AbstractWithProtectedNew.singleton_class.protected_method_defined?(:new)
+          assert_raises(CannotInstantiateAbstractClassError) { AbstractWithProtectedNew.send(:new) }
+        end
+
+        it "keeps `.new` protected on its subclasses" do
+          assert InheritsProtectedNew.singleton_class.protected_method_defined?(:new)
+          assert_instance_of InheritsProtectedNew, InheritsProtectedNew.send(:new)
+        end
+      end
+
+      it "still raises if `abstract!` is called twice on a class with a private `.new`" do
+        test_case = self
+
+        Class.new(ParentWithPrivateNew) do
+          abstract!
+
+          test_case.assert_raises(AlreadyDeclaredAbstractError) do
+            abstract!
+          end
+        end
+      end
+    end
+
     describe "Abstract class methods" do
       it "are not yet supported" do
         test_context = self
